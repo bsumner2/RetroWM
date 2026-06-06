@@ -1,0 +1,11 @@
+{
+    "Lua.runtime.version": "Lua 5.4",
+    "Lua.workspace.checkThirdParty": false,
+    "Lua.workspace.library": [
+        "./lua",
+        "__RWM_SYSTEM_SHARE__"
+    ],
+    "Lua.diagnostics.disable": [
+        "lowercase-global"
+    ]
+}

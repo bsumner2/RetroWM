@@ -1,0 +1,5 @@
+CompileFlags:
+  Add: [
+    -xc, -I../include, -I/usr/include/xorg, -fvisibility=hidden, -I/usr/include/pixman-1, -I/usr/include/glib-2.0, -I/usr/lib/glib-2.0/include, -I/usr/include/libmount, -I/usr/include/blkid, -I/usr/include/sysprof-6, -pthread, -Wall, -Wextra, -std=c23, -DPROJ_NAME=retro_wm, -D_RWM_DEBUG_BUILD_, -DPREFIX="/usr/local", -D_DEFAULT_SOURCE, -D_BSD_SOURCE, -D_XOPEN_SOURCE=700L, -g
+  ]
+  Compiler: gcc
