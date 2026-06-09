@@ -93,13 +93,13 @@ int main(int argc, char **argv) {
 
   /* 2. Block and pump the X11 event switch matrix */
   RWM_Mainloop();
-
+  unsigned exit_state = rwm_state;
   /* 3. Execution drops here naturally if rwm_state != RWM_STATE_RUNNING.
    * We execute a complete, safe reclamation of all system memory. */
-  RWM_Cleanup();
+  RWM_Cleanup(RWM_Cleanup_Flags_All());
 
   /* 4. Evaluate the exit condition post-cleanup */
-  if (RWM_STATE_RESTARTING == rwm_state) {
+  if (RWM_STATE_RESTARTING == exit_state) {
     fprintf(stderr, "[RetroWM]: Re-executing binary engine image...\n");
     
     /* Swap the process out with a fresh instance, re-loading config.lua */

@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "RWM_graphics.h"
 #include "RWM_util_macros.h"
 #include "RWM_utils.h"
 #include "RWM_lua.h"
@@ -45,7 +46,6 @@ static void RWM_Lua_MapToTable_CFunction(lua_State *L, const RWM_Lua_CFunctionMa
 static char *RWM_Lua_Config_GetPath(size_t *return_len);
 static void RWM_Lua_SetupConfig(lua_State *L);
 static char *RWM_Lua_BindingToString(lua_State *L, unsigned composite_key);
-static void RWM_Lua_Notif_RegisterAPI(lua_State *L);
 
 // Key binding RWM.key Lua CFunction(s)
 static int RWM_Lua_KeyBind(lua_State *L);
@@ -62,10 +62,16 @@ static int RWM_Lua_FnRestart(lua_State *L);
 static int RWM_Lua_WindowClose(lua_State *L);
 static int RWM_Lua_WindowCycle(lua_State *L);
 
-// Notification data type RWM.Notification Lua CFunctions
+// Notification data type RWM.Handles.Notification Functions.
+static void RWM_Lua_Notif_RegisterAPI(lua_State *L);
 static int RWM_Lua_NotifGarbageCollect(lua_State *L);
 static int RWM_Lua_NotifDisplay(lua_State *L);
 static int RWM_Lua_NotifUpdate(lua_State *L);
+
+// Icon data type RWM.Handles.Graphics.Icon Functions
+static void RWM_Lua_Icon_RegisterAPI(lua_State *L);
+static int RWM_Lua_IconCreate(lua_State *L);
+static int RWM_Lua_IconGarbageCollect(lua_State *L);
 
 
 static const RWM_Lua_CFunctionMap_t notif_map[] = {
@@ -262,7 +268,7 @@ int RWM_Lua_WindowClose(_UNUSED lua_State *L) {
 }
 
 int RWM_Lua_WindowCycle(lua_State *L) {
-  if (core_clientlist.nmemb>=1)
+  if (1>=core_clientlist.nmemb)
     return 0;
   luaL_checkinteger(L, 1);
   RWM_Client_t *cur;
@@ -293,27 +299,126 @@ int RWM_Lua_WindowCycle(lua_State *L) {
   return 0;
 }
 
+int RWM_Lua_IconGarbageCollect(lua_State *L) {
+  GIcon **icon = (GIcon**)luaL_checkudata(L, 1, "RWM.Handles.Graphics.Icon");
+  if (NULL==*icon)
+    return 0;
+  g_object_unref(*icon);
+  *icon = NULL;
+  return 0;
+}
+
+int RWM_Lua_IconCreate(lua_State *L) {
+  const char *id_or_path = luaL_checkstring(L, 1);
+  RWM_Gfx_Icon_Type_e type = luaL_checkinteger(L, 2);
+  GIcon **ico_p, *ico = RWM_Gfx_Icon_Create(id_or_path, type);
+  if (NULL == ico)
+    return luaL_error(L, 
+        "RWM.graphics.icon.create: Failed to create icon with given params:\n\t"
+        "id = %s\n\ttype = %s\n",
+        id_or_path, 
+        RWM_GFX_ICON_BY_STD_ID==type 
+          ? "RWM.graphics.icon.StandardIconByName"
+          : (RWM_GFX_ICON_BY_IMG_PATH==type 
+                ? "RWM.graphics.icon.ImageIconByPath"
+                : "[UNDEFINED]"));
+  ico_p = (GIcon**)lua_newuserdata(L, sizeof(void*));
+  *ico_p = ico;
+  luaL_setmetatable(L, "RWM.Handles.Graphics.Icon");
+  return 1;
+}
+
 
 int RWM_Lua_NotifGarbageCollect(lua_State *L) {
-  RWM_Notif_t *notif = (RWM_Notif_t*)luaL_checkudata(L, 1, "RWM.Notification");
+  RWM_Notif_t *notif = (RWM_Notif_t*)luaL_checkudata(L, 1, "RWM.Handles.Notification");
   RWM_Notif_Close(notif);
   return 0;
 }
 
 int RWM_Lua_NotifCreate(lua_State *L) {
-  const char *title, *body;
-  RWM_NotifIcon_t icon;
-  
+  const char *id = NULL, *title = NULL, *body = NULL;
+  GIcon **ico = NULL;
+  if (LUA_TNIL != lua_type(L, 1)) {
+    id = luaL_checkstring(L, 1);
+  }
+  if (LUA_TNIL != lua_type(L, 2)) {
+    title = luaL_checkstring(L, 2);
+  }
+  if (LUA_TNIL != lua_type(L, 3)) {
+    body = luaL_checkstring(L, 3);
+  }
+  if (LUA_TNIL != lua_type(L, 4)) {
+    ico = luaL_checkudata(L, 4, "RWM.Handles.Graphics.Icon");
+    if (NULL == *ico) {
+      WARNF("RWM.notification.create(...): Failed to set icon for notification created "
+          "because handle for icon given was uninitialized.\n");
+    }
+  }
+  RWM_Notif_t *notif = lua_newuserdata(L, sizeof(RWM_Notif_t));
+  if (NULL == RWM_Notif_Init(notif, id, title, body, *ico)) {
+    lua_pop(L, 1);
+    return luaL_error(L, "RWM.notification.create: Failed to create "
+        "notification.\nInternal call to RWM_Notif_Init(&notif, id, title, "
+        "body, ico) has failed.\n");
+  }
+  luaL_setmetatable(L, "RWM.Handles.Notification");
+  return 1;
+}
 
+int RWM_Lua_NotifDisplay(lua_State *L) {
+  RWM_Notif_t *notif
+    = (RWM_Notif_t*)luaL_checkudata(L, 1, "RWM.Handles.Notification");
+  RWM_Notif_Emit(notif);
+  return 0;
 }
 
 int RWM_Lua_NotifUpdate(lua_State *L) {
-  RWM_Notif_t *notif = (RWM_Notif_t*)luaL_checkudata(L, 1, "RWM.Notification");
+  RWM_Notif_t *notif 
+    = (RWM_Notif_t*)luaL_checkudata(L, 1, "RWM.Handles.Notification");
+  RWM_NotifData_UpdateOpts_t opts = {0};
   RWM_NotifData_UpdateFields_e fields = 0;
   if (NULL == notif->handle)
     return luaL_error(L, "Notification handle has no valid notif instance.");
-
-  
+  if (LUA_TNIL != lua_type(L, 2)) {
+    opts.title = luaL_checkstring(L, 2);
+    fields |= RWM_NOTIF_UPDATE_TITLE;
+  }
+  if (LUA_TNIL != lua_type(L, 3)) {
+    opts.body = luaL_checkstring(L, 3);
+    fields |= RWM_NOTIF_UPDATE_BODY;
+  }
+  if (LUA_TNIL != lua_type(L, 4)) {
+    GIcon **icon = luaL_checkudata(L, 4, "RWM.Handles.Graphics.Icon");
+    if (*icon == NULL) {
+      WARNF("RWM.Handles.Notification:update(...) call failed to update icon "
+          "because icon given is uninitialized.\n");
+    } else {
+      opts.icon = *icon;
+      fields |= RWM_NOTIF_UPDATE_ICON;
+    }
+  }
+  const RWM_NotifData_UpdateFields_e FIELDS_UPDATED 
+    = RWM_Notif_Update(notif, &opts, fields);
+  if (FIELDS_UPDATED != fields) {
+    WARNF("In Lua Function \x1b[1;34mRWM\x1b[0m.Handles.Notification:\x1b[3;36m"
+        "update\x1b[0m(\x1b[2mtitle:=\x1b[0m\x1b[1;33m%s\x1b[0m, \x1b[2mbody:="
+        "\x1b[0m\x1b[1;33m%s\x1b[0m, \x1b[2micon:=\x1b[0m\x1b[1;33m%s\x1b[0m)"
+        ":\n\tDidn't update all fields requested:\n",
+        fields&RWM_NOTIF_UPDATE_TITLE ? opts.title : "NIL", 
+        fields&RWM_NOTIF_UPDATE_BODY ? opts.body : "NIL",
+        fields&RWM_NOTIF_UPDATE_ICON ? "(Icon Handle)" : "NIL");
+    unsigned diff = FIELDS_UPDATED^fields;
+    if (diff&RWM_NOTIF_UPDATE_TITLE) {
+      fprintf(stderr, "\t\tFailed to update \x1b[1mtitle\x1b[0m.\n");
+    }
+    if (diff&RWM_NOTIF_UPDATE_BODY) {
+      fprintf(stderr, "\t\tFailed to update \x1b[1mbody\x1b[0m.\n");
+    }
+    if (diff&RWM_NOTIF_UPDATE_ICON) {
+      fprintf(stderr, "\t\tFailed to update \x1b[1micon\x1b[0m.\n");
+    }
+  }
+  return 0;
 
 }
 
@@ -415,15 +520,24 @@ void RWM_Lua_SetupConfig(lua_State *L) {
 
 
 
+void RWM_Lua_Icon_RegisterAPI(lua_State *L) {
+  luaL_newmetatable(L, "RWM.Handles.Graphics.Icon");
+  lua_pushliteral(L, "__gc");
+  lua_pushcfunction(L, RWM_Lua_IconGarbageCollect);
+  lua_settable(L, -3);
+  lua_pop(L, 1);
+}
 
 void RWM_Lua_Notif_RegisterAPI(lua_State *L) {
-  luaL_newmetatable(L, "RWM.Notification");
+  luaL_newmetatable(L, "RWM.Handles.Notification");
   lua_pushliteral(L, "__gc");
   lua_pushcfunction(L, RWM_Lua_NotifGarbageCollect);
   lua_settable(L, -3);
   lua_pushliteral(L, "__index");
   lua_newtable(L);
   RWM_Lua_MapToTable_CFunction(L, notif_map);
+  lua_settable(L, -3);
+  lua_pop(L, 1);
 }
 
 
@@ -579,21 +693,27 @@ lua_State *RWM_Lua_Init(void) {
 
   lua_setfield(L, -2, "notification");
 
+
   lua_newtable(L);  // RWM.graphics
 
   lua_newtable(L);  // RWM.graphics.icon
 
   lua_newtable(L);  // RWM.graphics.icon.type
 
-  lua_pushliteral(L, "ThemedIconByName");
-  lua_pushinteger(L, RWM_NOTIF_ICO_THEMED_NAME);
+  lua_pushliteral(L, "StandardIconByName");
+  lua_pushinteger(L, RWM_GFX_ICON_BY_STD_ID);
   lua_settable(L, -3);
 
   lua_pushliteral(L, "ImageIconByPath");
-  lua_pushinteger(L, RWM_NOTIF_ICO_IMG_PATH);
+  lua_pushinteger(L, RWM_GFX_ICON_BY_IMG_PATH);
+  lua_settable(L, -3);
+
+  lua_setfield(L, -2, "type");
+
+  lua_pushliteral(L, "create");
+  lua_pushcfunction(L, RWM_Lua_IconCreate);
   lua_settable(L, -3);
   
-  lua_setfield(L, -2, "type");
   lua_setfield(L, -2, "icon");
   lua_setfield(L, -2, "graphics");
 
@@ -602,6 +722,7 @@ lua_State *RWM_Lua_Init(void) {
   lua_setglobal(L, "RWM");  // Set global table to global Lua var, RWM
   
   RWM_Lua_Notif_RegisterAPI(L);
+  RWM_Lua_Icon_RegisterAPI(L);
   RWM_Lua_SetupConfig(L);
   return L;
 }

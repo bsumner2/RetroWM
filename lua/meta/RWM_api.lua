@@ -49,8 +49,8 @@ RWM.notification = { }
 ---@param notif_id string? ID for notification. Useful for when you want to 
 ---update an existing notif.
 ---@param title string? Notif title. Can be nil if notif has no title.
----@param body string? Notif body. Can be nil if notif has no body
----@param icon RWM.Graphics.Icons.SetOpts? Opts notif icon. Can be nil if 
+---@param body string? Notif body. Can be nil if notif has no body text.
+---@param icon RWM.Handles.Graphics.Icon? Notif icon. Can be nil if 
 ---notif has no icon.
 ---@return RWM.Handles.Notification Handle for notification instance
 function RWM.notification.create(notif_id, title, body, icon) end
@@ -65,24 +65,32 @@ function RWM.Handles.Notification:display() end
 ---title isn't to be updated.
 ---@param body string? New string to update body of notif to. Can be nil if body
 ---isn't to be updated.
----@param icon RWM.Graphics.Icons.SetOpts? Opts for updating icon.
+---@param icon RWM.Handles.Graphics.Icon? New icon to update icon of notif to.
 ---Can be nil if icon isn't to be updated.
 function RWM.Handles.Notification:update(title, body, icon) end
 
 -- =============================================================================
 -- GRAPHICS SUBSYSTEM
 -- =============================================================================
+
+---@class RWM.Graphics
+RWM.graphics = { }
 ---@class RWM.Graphics.Icons
-RWM.notification.icon = { }
+RWM.graphics.icon = { }
 
 ---@class RWM.Graphics.Icons.Types
----@field ThemedIconByName integer
+---@field StandardIconByName integer
 ---@field ImageIconByPath integer
-RWM.notification.icon.type = { }
+RWM.graphics.icon.type = { }
+---@param id string
+---@param type RWM.Graphics.Icons.Types
+---@return RWM.Handles.Graphics.Icon
+function RWM.graphics.icon.create(id, type) end
 
----@class RWM.Graphics.Icons.SetOpts
----@field type RWM.Graphics.Icons.Types
----@field identifier string
+---@class RWM.Handles.Graphics
+RWM.Handles.Graphics = { }
+---@class RWM.Handles.Graphics.Icon Opaque handle for Icon instances
+RWM.Handles.Graphics.Icon = { }
 
 -- =============================================================================
 -- THE KEYBOARD REGISTRATION SUBSYSTEM

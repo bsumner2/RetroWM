@@ -1,4 +1,5 @@
-PROJ_NAME?=$(shell pwd | sed 's-[a-zA-Z/]*/--g')
+#PROJ_NAME?=$(shell pwd | sed 's-[a-zA-Z/]*/--g')
+PROJ_NAME?=retro_wm
 PREFIX?=/usr/local
 STDCVER?=c23
 
