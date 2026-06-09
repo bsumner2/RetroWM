@@ -42,6 +42,7 @@ CFLAGS=-I$(INC) $(CFLAGS_BASE) -Werror
 CLANGDFLAGS=-I.$(INC) $(CFLAGS_BASE)
 LDFLAGS=$(LIB_LDFLAGS) $(DEBUG_BUILD_FLAG)
 
+.SILENT:
 test: clean .clangd build
 	~/.scripts/test_wm.sh $(TARGET)
 
@@ -57,7 +58,7 @@ install: build
 	chmod 644 $(PREFIX)/share/RWM/.luarc.json
 
 
-build: clean .clangd $(TARGET)
+build: clean dirs .clangd $(TARGET)
 
 $(TARGET): $(OBJS)
 	$(LD) $^ $(LDFLAGS) -o $@
@@ -78,3 +79,6 @@ clean_clangd:
 	echo -e "CompileFlags:\n  Add: [" > $@
 	echo '    -xc, $(shell echo ${CLANGDFLAGS} | sed "s- -, -g")' >> $@
 	echo -e "  ]\n  Compiler: gcc" >> $@
+
+dirs: $(SRC) $(BIN) $(INC) $(LUA)
+	mkdir -p $^
