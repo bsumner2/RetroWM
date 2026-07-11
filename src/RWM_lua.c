@@ -7,6 +7,7 @@
  ****************************************************/
 
 #include <X11/Xlib.h>
+#include <X11/Xatom.h>
 #include <assert.h>
 #include <stdio.h>
 
@@ -33,12 +34,29 @@ typedef struct s_RWM_symmap {
   unsigned long int value;
 } RWM_Lua_UintMap_t;
 
+typedef struct s_RWM_client_iterator_state {
+  RWM_Client_t *last;
+  size_t nmemb, remainder;
+} RWM_Lua_WindowIteratorState_t;
+
 typedef luaL_Reg RWM_Lua_CFunctionMap_t;
+typedef RWM_Client_t* RWM_Lua_WindowHandle_t;
 
 typedef enum e_registry_idx {
   RWM_LREG_IDX_BINDINGS=1,
-  RWM_LREG_IDX_KEYCODE_NAMES
+  RWM_LREG_IDX_KEYCODE_NAMES,
+  RWM_LREG_IDX_WINDOW_HASHMAP,
+  RWM_LREG_IDX_WINDOW_LAYOUT_MANAGEMENT_CB
 } RWM_RegistryIdx_e;
+
+typedef enum e_RWM_lua_index_hashtable_idxs {
+  RWM_IDX_HIDX_ACCESSORS=1,
+  RWM_IDX_HIDX_MUTATORS=2,
+  RWM_IDX_HIDX_METHODS=3
+} RWM_Lua_Idx_HashIdxs_t;
+
+
+extern KeySym RWM_StringToKeySym(const char *__restrict s);
 
 // Helper functions for setup of lua state
 static void RWM_Lua_MapToTable_UInt(lua_State *L, const RWM_Lua_UintMap_t *syms);
@@ -46,9 +64,11 @@ static void RWM_Lua_MapToTable_CFunction(lua_State *L, const RWM_Lua_CFunctionMa
 static char *RWM_Lua_Config_GetPath(size_t *return_len);
 static void RWM_Lua_SetupConfig(lua_State *L);
 static char *RWM_Lua_BindingToString(lua_State *L, unsigned composite_key);
+static void RWM_Lua_Keysym_CreateLUMT(lua_State *L);
 
-// Key binding RWM.key Lua CFunction(s)
+// Key RWM.key Lua CFunction(s)
 static int RWM_Lua_KeyBind(lua_State *L);
+static int RWM_Keysym_Index(lua_State *L);
 
 // Notification RWM.notification Lua CFunction(s)
 static int RWM_Lua_NotifCreate(lua_State *L);
@@ -59,8 +79,31 @@ static int RWM_Lua_FnQuit(lua_State *L);
 static int RWM_Lua_FnRestart(lua_State *L);
 
 // Window management RWM.window Lua CFunctions
+static int RWM_Lua_WindowsCloseCurrent(lua_State *L);
+static int RWM_Lua_WindowsGetCurrent(lua_State *L);
+static int RWM_Lua_WindowsCycle(lua_State *L);
+static int RWM_Lua_WindowsGetIterator(lua_State *L);
+static int RWM_Lua_WindowsSetLayout(lua_State *L);
+static int RWM_Lua_WindowsIterator_Closure(lua_State *L);
+
+// Window handle type RWM.Handles.Window Functions
+static void RWM_Lua_Window_RegisterAPI(lua_State *L);
+static int RWM_Lua_WindowCreateHandle(lua_State *L, RWM_Client_t *client);
+static int RWM_Lua_Window_NewIndex(lua_State *L);
+static int RWM_Lua_Window_Index(lua_State *L);
+
+static int RWM_Lua_Window_PosAccessor(lua_State *L);
+static int RWM_Lua_Window_SizeAccessor(lua_State *L);
+static int RWM_Lua_Window_ClassAccessor(lua_State *L);
+static int RWM_Lua_Window_TitleAccessor(lua_State *L);
+
+static int RWM_Lua_Window_PosMutator(lua_State *L);
+static int RWM_Lua_Window_SizeMutator(lua_State *L);
+static int RWM_Lua_Window_NoMutator(lua_State *L);
+
+static int RWM_Lua_WindowMoveResize(lua_State *L);
 static int RWM_Lua_WindowClose(lua_State *L);
-static int RWM_Lua_WindowCycle(lua_State *L);
+static int RWM_Lua_WindowFocus(lua_State *L);
 
 // Notification data type RWM.Handles.Notification Functions.
 static void RWM_Lua_Notif_RegisterAPI(lua_State *L);
@@ -80,6 +123,32 @@ static const RWM_Lua_CFunctionMap_t notif_map[] = {
   { NULL, NULL }
 };
 
+static const RWM_Lua_CFunctionMap_t window_accessor_map[] = {
+  { "position", RWM_Lua_Window_PosAccessor },
+  { "size", RWM_Lua_Window_SizeAccessor },
+  { "class",  RWM_Lua_Window_ClassAccessor },
+  { "title", RWM_Lua_Window_TitleAccessor },
+  { NULL, NULL }
+};
+
+
+static const RWM_Lua_CFunctionMap_t window_mutator_map[] = {
+  { "position", RWM_Lua_Window_PosMutator },
+  { "size", RWM_Lua_Window_SizeMutator },
+  { "class", RWM_Lua_Window_NoMutator },
+  { "title", RWM_Lua_Window_NoMutator },
+  { NULL, NULL }
+};
+
+static const RWM_Lua_CFunctionMap_t window_method_map[] = {
+  { "move_resize", RWM_Lua_WindowMoveResize },
+  { "close", RWM_Lua_WindowClose },
+  { "focus", RWM_Lua_WindowFocus },
+  { NULL, NULL }
+};
+
+
+
 static const RWM_Lua_CFunctionMap_t fn_map[] = {
   { "spawn", RWM_Lua_FnSpawn },
   { "quit", RWM_Lua_FnQuit },
@@ -88,10 +157,14 @@ static const RWM_Lua_CFunctionMap_t fn_map[] = {
 };
 
 static const RWM_Lua_CFunctionMap_t window_map[] = {
-  { "close", RWM_Lua_WindowClose },
-  { "cycle", RWM_Lua_WindowCycle },
+  { "close_current", RWM_Lua_WindowsCloseCurrent },
+  { "get_current", RWM_Lua_WindowsGetCurrent },
+  { "cycle", RWM_Lua_WindowsCycle },
+  { "each", RWM_Lua_WindowsGetIterator },
+  { "set_layout", RWM_Lua_WindowsSetLayout },
   { NULL, NULL }
 };
+
 
 static const RWM_Lua_UintMap_t modifier_map[] = {
   {"Shift",   ShiftMask},
@@ -131,14 +204,11 @@ static const RWM_Lua_UintMap_t keysym_map[] = {
   {NULL, 0} /* Sentinel */
 };
 
-
-
-
 /**
  * @brief Maps values in array of RWM_UintMap_t to k,v pairs in table at top of
  * Lua Stack, where k is a string and v is an unsigned integer.
- * @brief Lua state whose stack top has table we want to map these kv pairs to.
- * @brief NULL-terminated array of k,v pairs.
+ * Lua state whose stack top has table we want to map these kv pairs to.
+ * NULL-terminated array of k,v pairs.
  * */
 void RWM_Lua_MapToTable_UInt(lua_State *L, const RWM_Lua_UintMap_t *syms) {
   for (RWM_Lua_UintMap_t cur = *syms; NULL!=cur.name; cur = *++syms) {
@@ -149,11 +219,13 @@ void RWM_Lua_MapToTable_UInt(lua_State *L, const RWM_Lua_UintMap_t *syms) {
 }
 
 
+
+
 /**
  * @brief Maps values in array of RWM_CFunctionMap_t to k,v pairs in table at top
  * of Lua Stack, where k is a string and v is a Lua C Function.
- * @brief Lua state whose stack top has table we want to map these kv pairs to.
- * @brief NULL-terminated array of k,v pairs.
+ * Lua state whose stack top has table we want to map these kv pairs to.
+ * NULL-terminated array of k,v pairs.
  * */
 void RWM_Lua_MapToTable_CFunction(lua_State *L, 
                                   const RWM_Lua_CFunctionMap_t *syms) {
@@ -259,7 +331,7 @@ int RWM_Lua_FnRestart(_UNUSED lua_State *L) {
   return 0;
 }
 
-int RWM_Lua_WindowClose(_UNUSED lua_State *L) {
+int RWM_Lua_WindowsCloseCurrent(_UNUSED lua_State *L) {
   if (NULL == core_clientlist.tail) {
     return 0;
   }
@@ -267,36 +339,450 @@ int RWM_Lua_WindowClose(_UNUSED lua_State *L) {
   return 0;
 }
 
-int RWM_Lua_WindowCycle(lua_State *L) {
+int RWM_Lua_WindowsGetCurrent(lua_State *L) {
+  if (NULL == core_clientlist.tail) {
+    lua_pushnil(L);
+    return 1;
+  }
+  return RWM_Lua_WindowCreateHandle(L, core_clientlist.tail);
+}
+
+int RWM_Lua_WindowsCycle(lua_State *L) {
   if (1>=core_clientlist.nmemb)
     return 0;
   luaL_checkinteger(L, 1);
-  RWM_Client_t *cur;
-  const int DIR = lua_tointeger(L, 1)%core_clientlist.nmemb;
-  if (0==DIR)
-    return 0;
-  if (0 > DIR) {
-    cur = core_clientlist.tail;
-    for (int i=0; NULL!=cur && DIR < i; --i) {
-      cur = cur->prev;
-    }
-  } else {
-    cur = core_clientlist.head;
-    for (int i=1; NULL!=cur && DIR > i; ++i) {
-      cur = cur->nxt;
-    }
-  }
-  if (NULL==cur) {
-    return 0;
-  }
-  
-  RWM_Client_Detach(&core_clientlist, cur);
-  RWM_Client_Attach(&core_clientlist, cur);
-
-  XRaiseWindow(dpy, cur->frame);
-  XSetInputFocus(dpy, cur->app, RevertToPointerRoot, CurrentTime);
-  XFlush(dpy);
+  RWM_Client_ShiftFocus(&core_clientlist, lua_tointeger(L, 1));
   return 0;
+}
+
+
+int RWM_Lua_WindowsIterator_Closure(lua_State *L) {
+  RWM_Lua_WindowIteratorState_t *state = lua_touserdata(L, lua_upvalueindex(1));
+  if (NULL == state->last) {
+    if ((size_t)0 == state->remainder || (size_t)0 == state->nmemb) {
+      lua_pushnil(L);
+      return 1; 
+    }
+    --state->remainder;
+    state->last = core_clientlist.tail;
+    RWM_Lua_WindowCreateHandle(L, state->last);
+    lua_pushinteger(L, state->nmemb);
+    lua_pushinteger(L, state->remainder);
+    return 3;
+  }
+  state->last = state->last->prev;
+  if (NULL == state->last) {
+#ifdef _RWM_DEBUG_BUILD_
+    assert((size_t)0 == state->remainder);
+#endif
+    lua_pushnil(L);
+    return 1;
+  } else {
+#ifdef _RWM_DEBUG_BUILD_
+    assert((size_t)0!=state->remainder);
+#endif
+    --state->remainder;
+    RWM_Lua_WindowCreateHandle(L, state->last);
+    lua_pushinteger(L, state->nmemb);
+    lua_pushinteger(L, state->remainder);
+    return 3;
+  }
+}
+
+
+int RWM_Lua_WindowsGetIterator(lua_State *L) {
+  RWM_Lua_WindowIteratorState_t *state 
+    = lua_newuserdatauv(L, sizeof(RWM_Lua_WindowIteratorState_t), 1);
+  state->last = NULL;
+  state->remainder = core_clientlist.nmemb;
+  state->nmemb = core_clientlist.nmemb;
+  lua_pushcclosure(L, RWM_Lua_WindowsIterator_Closure, 1);
+  return 1;
+}
+
+int RWM_Lua_WindowsSetLayout(lua_State *L) {
+  luaL_checktype(L, 1, LUA_TFUNCTION);
+  lua_pushvalue(L, 1);
+  lua_rawseti(L, LUA_REGISTRYINDEX, RWM_LREG_IDX_WINDOW_LAYOUT_MANAGEMENT_CB);
+  return 0;
+}
+
+
+
+
+
+int RWM_Lua_Window_PosAccessor(lua_State *L) {
+  RWM_Client_t *client
+    = *(RWM_Lua_WindowHandle_t*)luaL_checkudata(L, 1, "RWM.Handles.Window");
+    
+  if (NULL==client || !RWM_Client_IsActive(&core_clientlist, client)) {
+    lua_pushnil(L);
+    return 1;
+  }
+  lua_createtable(L, 0, 2);
+  lua_pushliteral(L, "x");
+  lua_pushinteger(L, (lua_Unsigned)client->x);
+  lua_pushliteral(L, "y");
+  lua_pushinteger(L, (lua_Unsigned)client->y);
+  lua_settable(L, -5);
+  lua_settable(L, -3);
+  return 1;
+}
+int RWM_Lua_Window_SizeAccessor(lua_State *L) {
+  RWM_Client_t *client
+    = *(RWM_Lua_WindowHandle_t*)luaL_checkudata(L, 1, "RWM.Handles.Window");
+    
+  if (NULL==client || !RWM_Client_IsActive(&core_clientlist, client)) {
+    lua_pushnil(L);
+    return 1;
+  }
+  lua_createtable(L, 0, 2);
+  lua_pushliteral(L, "width");
+  lua_pushinteger(L, (lua_Unsigned)client->wdth);
+  lua_pushliteral(L, "height");
+  lua_pushinteger(L, (lua_Unsigned)client->hght);
+  lua_rawset(L, -5);
+  lua_rawset(L, -3);
+  return 1;
+}
+
+int RWM_Lua_Window_TitleAccessor(lua_State *L) {
+  RWM_Client_t *client
+    = *(RWM_Lua_WindowHandle_t*)luaL_checkudata(L, 1, "RWM.Handles.Window");
+    
+  if (NULL==client || !RWM_Client_IsActive(&core_clientlist, client)) {
+    lua_pushnil(L);
+    return 1;
+  }
+  Atom net_wm_name = XInternAtom(dpy, "_NET_WM_NAME", False),
+       utf8_string = XInternAtom(dpy, "UTF8_STRING", False),
+       actual_tp;
+  int actual_fmt, result;
+  size_t n_items, bytes_after;
+  char *name = NULL;
+  result 
+    = XGetWindowProperty(dpy, client->app, net_wm_name, 0, (~0L), False,
+                         utf8_string, &actual_tp, &actual_fmt, &n_items,
+                         &bytes_after, (unsigned char**)&name);
+  if (NULL!=name) {
+    if (Success==result && 8==actual_fmt && 0 < n_items) {
+      lua_pushlstring(L, name, n_items);
+      XFree(name);
+      return 1;
+    }
+    XFree(name);
+    name = NULL;
+  }
+  result = XFetchName(dpy, client->app, &name);
+  if (NULL != name) {
+    if (0!=result) {
+      lua_pushstring(L, name);
+      XFree(name);
+      return 1;
+    }
+    XFree(name);
+  }
+  lua_pushliteral(L, "Untitled Window");
+  return 1;
+}
+
+int RWM_Lua_Window_ClassAccessor(lua_State *L) {
+  RWM_Client_t *client
+    = *(RWM_Lua_WindowHandle_t*)luaL_checkudata(L, 1, "RWM.Handles.Window");
+    
+  if (NULL==client || !RWM_Client_IsActive(&core_clientlist, client)) {
+    lua_pushnil(L);
+    return 1;
+  }
+  Atom actual_tp;
+  int actual_fmt, result;
+  size_t n_items, bytes_after, inst_len, class_len;
+  char *wm_class_data = NULL, *inst, *class;
+
+  lua_createtable(L, 2, 0);
+  result 
+    = XGetWindowProperty(dpy, client->app, XA_WM_CLASS, 0, (~0L), False,
+                         XA_STRING, &actual_tp, &actual_fmt, &n_items,
+                         &bytes_after, (unsigned char**)&wm_class_data);
+  if (NULL!=wm_class_data) {
+    if (Success==result && 8==actual_fmt && 0 < n_items) {
+      inst = wm_class_data;
+      for (class = wm_class_data, inst_len = 0;
+          '\0'!=*class;
+          ++class, ++inst_len)
+        continue;
+      ++class;
+      for (class_len=0; '\0'!=class[class_len]; ++class_len)
+        continue;
+      if (0 < inst_len) {
+        lua_pushlstring(L, inst, inst_len);
+      } else {
+        lua_pushliteral(L, "Untitled Instance");
+      }
+      if (0 < class_len) {
+        lua_pushlstring(L, class, class_len);
+      } else {
+        lua_pushliteral(L, "Untitled Class");
+      }
+      lua_rawseti(L, -3, 1);
+      lua_rawseti(L, -2, 2);
+      XFree(wm_class_data);
+      return 1;
+    }
+    XFree(wm_class_data);
+  }
+  lua_pushliteral(L, "Untitled Instance");
+  lua_pushliteral(L, "Untitled Class");
+  lua_rawseti(L, -3, 1);
+  lua_rawseti(L, -2, 2);
+  return 1;
+
+ 
+}
+
+
+
+
+int RWM_Lua_Window_PosMutator(lua_State *L) {
+  RWM_Lua_WindowHandle_t *handle = luaL_checkudata(L, 1, "RWM.Handles.Window");
+  RWM_Client_t *c = *handle;
+
+  if (NULL== c || !RWM_Client_IsActive(&core_clientlist, c)) return 0;
+
+  luaL_checktype(L, 3, LUA_TTABLE);
+
+  lua_getfield(L, 3, "x");
+  int x = (int)luaL_checkinteger(L, -1);
+  lua_getfield(L, 3, "y");
+  int y = (int)luaL_checkinteger(L, -1);
+  lua_pop(L, 2);
+
+  if (XMoveWindow(dpy, c->frame, x, y)) {
+    c->x = x;
+    c->y = y;
+  }
+  XFlush(dpy);
+
+  if (0>RWM_Client_Move(c, x, y))
+    return luaL_error(L, "Failed to move window!");
+  return 0;
+}
+
+static int RWM_Lua_Window_SizeMutator(lua_State *L) {
+  RWM_Lua_WindowHandle_t *handle = luaL_checkudata(L, 1, "RWM.Handles.Window");
+  RWM_Client_t *c = *handle;
+
+  if (NULL== c || !RWM_Client_IsActive(&core_clientlist, c)) return 0;
+
+  luaL_checktype(L, 3, LUA_TTABLE);
+
+  lua_getfield(L, 3, "width");
+  int w = (int)luaL_checkinteger(L, -1);
+  lua_getfield(L, 3, "height");
+  int h = (int)luaL_checkinteger(L, -1);
+  lua_pop(L, 2);
+  
+  if (0>RWM_Client_Resize(c, w, h))
+    return luaL_error(L, "Failed to resize window!");
+  return 0;
+}
+
+
+
+
+int RWM_Lua_Window_NoMutator(lua_State *L) {
+  const char *key = luaL_checkstring(L, 2);
+  return luaL_error(L, "\x1b[1;31m%s\x1b[0m in the class type,\n"
+      "\x1b[1;35mRWM\x1b[0m.\x1b[1;36mHandles\x1b[0m.\x1b[36mWindow\x1b[0m\n"
+      "is an immutable field.\n", key);
+}
+
+
+int RWM_Lua_WindowMoveResize(lua_State *L) {
+  RWM_Lua_WindowHandle_t *handle = (RWM_Lua_WindowHandle_t*)luaL_checkudata(L, 1, "RWM.Handles.Window");
+  RWM_Client_t *c = *handle;
+  unsigned int x = (lua_Unsigned)luaL_checkinteger(L, 2),
+               y = (lua_Unsigned)luaL_checkinteger(L, 3),
+               w = (lua_Unsigned)luaL_checkinteger(L, 4),
+               h = (lua_Unsigned)luaL_checkinteger(L, 5);
+  if (NULL == c || !RWM_Client_IsActive(&core_clientlist, c)) return 0;
+  
+  if (0>RWM_Client_MoveResize(c, x, y, w, h))
+    return luaL_error(L, "Failed to move and/or resize window!");
+  return 0;
+}
+
+int RWM_Lua_WindowClose(lua_State *L) {
+  RWM_Lua_WindowHandle_t *handle = (RWM_Lua_WindowHandle_t*)luaL_checkudata(L, 1, "RWM.Handles.Window");
+  RWM_Client_t *c = *handle;
+
+  if (NULL == c || !RWM_Client_IsActive(&core_clientlist, c)) return 0;
+  RWM_Window_Close(c->app);
+  return 0;
+}
+int RWM_Lua_WindowFocus(lua_State *L) {
+  RWM_Lua_WindowHandle_t *handle = (RWM_Lua_WindowHandle_t*)luaL_checkudata(L, 1, "RWM.Handles.Window");
+  RWM_Client_t *c = *handle;
+  if (NULL == c || !RWM_Client_IsActive(&core_clientlist, c)) return 0;
+  RWM_Client_Focus(&core_clientlist, c);
+  return 0;
+}
+
+
+int RWM_Lua_Window_Index(lua_State *L) {
+  luaL_checkudata(L, 1, "RWM.Handles.Window");
+  const char *k = luaL_checkstring(L, 2);
+  lua_CFunction cb;
+  RWM_Lua_Idx_HashIdxs_t type;
+  lua_rawgeti(L, LUA_REGISTRYINDEX, RWM_LREG_IDX_WINDOW_HASHMAP);
+#ifdef _RWM_DEBUG_BUILD_
+  assert(lua_istable(L, -1));
+#endif
+  lua_rawgeti(L, -1, RWM_IDX_HIDX_ACCESSORS);
+#ifdef _RWM_DEBUG_BUILD_
+  assert(lua_istable(L, -1));
+#endif
+  lua_getfield(L, -1, k);
+
+  // Stack state:
+  // -1: window_idx_hashmap[ACCESSORS][k]
+  // -2: window_idx_hashmap[ACCESSORS]
+  // -3: window_idx_hashmap
+  if (lua_iscfunction(L, -1)) {
+    type = RWM_IDX_HIDX_ACCESSORS;
+  } else {
+    lua_pop(L, 2);
+
+    // Stack state:
+    // -1: window_idx_hashmap
+    lua_rawgeti(L, -1, RWM_IDX_HIDX_METHODS);
+
+#ifdef _RWM_DEBUG_BUILD_
+  assert(lua_istable(L, -1));
+#endif
+    // Stack state:
+    // -1: window_idx_hashmap[METHODS]
+    // -2: window_idx_hashmap
+    lua_getfield(L, -1, k);
+
+    // Stack state:
+    // -1: window_idx_hashmap[METHODS][k]
+    // -2: window_idx_hashmap[METHODS]
+    // -3: window_idx_hashmap
+
+    if (lua_iscfunction(L, -1)) {
+      type = RWM_IDX_HIDX_METHODS;
+    } else {
+#ifdef _RWM_DEBUG_BUILD_
+      assert(lua_isnil(L, -1));
+#endif
+      // Pop everything and exit w/ error.
+      lua_pop(L, 3);
+      return luaL_error(L, "There is no field or method named "
+          "\x1b[1;31m%s\x1b[0m in the class type,\n"
+          "\x1b[1;35mRWM\x1b[0m.\x1b[1;36mHandles\x1b[0m.\x1b[36mWindow\x1b[0m\n",
+          k);
+    }
+  }
+  // Stack state: Either one of the two possible states: 
+  //   -1: window_idx_hashmap[METHODS][k]
+  //   -2: window_idx_hashmap[METHODS]
+  //   -3: window_idx_hashmap
+  // OR
+  //   -1: window_idx_hashmap[ACCESSORS][k]
+  //   -2: window_idx_hashmap[ACCESSORS]
+  //   -3: window_idx_hashmap
+#ifdef _RWM_DEBUG_BUILD_
+  assert(lua_iscfunction(L, -1));
+#endif
+
+  if (RWM_IDX_HIDX_ACCESSORS==type) {
+    cb = lua_tocfunction(L, -1);
+    lua_pop(L, 3);
+    return cb(L);
+  }
+#ifdef _RWM_DEBUG_BUILD_
+  assert(RWM_IDX_HIDX_METHODS==type);
+#endif
+  // Stack state:
+  // -1: window_idx_hashmap[METHODS][k]
+  // -2: window_idx_hashmap[METHODS]
+  // -3: window_idx_hashmap
+  lua_copy(L, -1, -3);
+  // Stack state:
+  // -1: window_idx_hashmap[METHODS][k]
+  // -2: window_idx_hashmap[METHODS]
+  // -3: window_idx_hashmap[METHODS][K]
+  lua_pop(L, 2);
+  // Stack state:
+  // -1: window_idx_hashmap[METHODS][k]
+  return 1;
+
+}
+
+
+
+
+
+int RWM_Lua_Window_NewIndex(lua_State *L) {
+  luaL_checkudata(L, 1, "RWM.Handles.Window");
+  const char *k = luaL_checkstring(L, 2);
+  lua_rawgeti(L, LUA_REGISTRYINDEX, RWM_LREG_IDX_WINDOW_HASHMAP);
+#ifdef _RWM_DEBUG_BUILD_
+  assert(lua_istable(L, -1));
+#endif
+  lua_rawgeti(L, -1, RWM_IDX_HIDX_MUTATORS);
+#ifdef _RWM_DEBUG_BUILD_
+  assert(lua_istable(L, -1));
+#endif
+  lua_getfield(L, -1, k);
+  if (lua_iscfunction(L, -1)) {
+    lua_CFunction cb = lua_tocfunction(L, -1);
+    lua_pop(L, 3);
+    return cb(L);
+  } else {
+    lua_pop(L, 3);
+    return luaL_error(L, "There is no field or method named "
+        "\x1b[1;31m%s\x1b[0m in the class type,\n"
+        "\x1b[1;35mRWM\x1b[0m.\x1b[1;36mHandles\x1b[0m.\x1b[36mWindow\x1b[0m\n",
+        k);
+  }
+
+}
+
+void RWM_Lua_Window_RegisterAPI(lua_State *L) {
+  lua_newtable(L);  // REGISTRY[RWM_LREG_IDX_WINDOW_HASHMAP]
+
+  lua_newtable(L);  // REGISTRY[RWM_LREG_IDX_WINDOW_HASHMAP][ACCESSORS]
+  RWM_Lua_MapToTable_CFunction(L, window_accessor_map);
+  lua_rawseti(L, -2, RWM_IDX_HIDX_ACCESSORS);
+
+  lua_newtable(L);  //REGISTRY[RWM_LREG_IDX_WINDOW_HASHMAP][MUTATORS]
+  RWM_Lua_MapToTable_CFunction(L, window_mutator_map);
+  lua_rawseti(L, -2, RWM_IDX_HIDX_MUTATORS);
+
+  lua_newtable(L);  // REGISTRY[RWM_LREG_IDX_WINDOW_HASHMAP][METHODS]
+  RWM_Lua_MapToTable_CFunction(L, window_method_map);
+  lua_rawseti(L, -2, RWM_IDX_HIDX_METHODS);
+
+  lua_rawseti(L, LUA_REGISTRYINDEX, RWM_LREG_IDX_WINDOW_HASHMAP);
+
+  luaL_newmetatable(L, "RWM.Handles.Window");
+
+  lua_pushliteral(L, "__index");
+  lua_pushcfunction(L, RWM_Lua_Window_Index);
+  lua_settable(L, -3);
+  lua_pushliteral(L, "__newindex");
+  lua_pushcfunction(L, RWM_Lua_Window_NewIndex);
+  lua_settable(L, -3);
+  lua_pop(L, 1);
+}
+
+int RWM_Lua_WindowCreateHandle(lua_State *L, RWM_Client_t *client) {
+  RWM_Lua_WindowHandle_t *handle = lua_newuserdata(L, sizeof(void*));
+  *handle = client;
+  luaL_setmetatable(L, "RWM.Handles.Window");
+  return 1;
 }
 
 int RWM_Lua_IconGarbageCollect(lua_State *L) {
@@ -337,7 +823,8 @@ int RWM_Lua_NotifGarbageCollect(lua_State *L) {
 
 int RWM_Lua_NotifCreate(lua_State *L) {
   const char *id = NULL, *title = NULL, *body = NULL;
-  GIcon **ico = NULL;
+  GIcon *ico = NULL;
+  RWM_Notif_t *notif = NULL;
   if (LUA_TNIL != lua_type(L, 1)) {
     id = luaL_checkstring(L, 1);
   }
@@ -348,14 +835,15 @@ int RWM_Lua_NotifCreate(lua_State *L) {
     body = luaL_checkstring(L, 3);
   }
   if (LUA_TNIL != lua_type(L, 4)) {
-    ico = luaL_checkudata(L, 4, "RWM.Handles.Graphics.Icon");
-    if (NULL == *ico) {
+    GIcon **iconp = luaL_checkudata(L, 4, "RWM.Handles.Graphics.Icon");
+    ico = *iconp;
+    if (NULL == iconp) {
       WARNF("RWM.notification.create(...): Failed to set icon for notification created "
           "because handle for icon given was uninitialized.\n");
     }
   }
-  RWM_Notif_t *notif = lua_newuserdata(L, sizeof(RWM_Notif_t));
-  if (NULL == RWM_Notif_Init(notif, id, title, body, *ico)) {
+  notif = lua_newuserdata(L, sizeof(RWM_Notif_t));
+  if (NULL == RWM_Notif_Init(notif, id, title, body, ico)) {
     lua_pop(L, 1);
     return luaL_error(L, "RWM.notification.create: Failed to create "
         "notification.\nInternal call to RWM_Notif_Init(&notif, id, title, "
@@ -389,7 +877,7 @@ int RWM_Lua_NotifUpdate(lua_State *L) {
   }
   if (LUA_TNIL != lua_type(L, 4)) {
     GIcon **icon = luaL_checkudata(L, 4, "RWM.Handles.Graphics.Icon");
-    if (*icon == NULL) {
+    if (NULL== *icon) {
       WARNF("RWM.Handles.Notification:update(...) call failed to update icon "
           "because icon given is uninitialized.\n");
     } else {
@@ -616,35 +1104,29 @@ char *RWM_Lua_BindingToString(lua_State *L, unsigned composite_key) {
 
 }
 
-void RWM_Lua_RunKeyCB(lua_State *L, unsigned composite_key) {
-  lua_rawgeti(L, LUA_REGISTRYINDEX, RWM_LREG_IDX_BINDINGS);
-  lua_rawgeti(L, -1, composite_key);
-  if (LUA_TFUNCTION!=lua_type(L, -1)) {
-    char *binding = RWM_Lua_BindingToString(L, composite_key);
-    if (NULL == binding) {
-      PERRF("Failed to find lua callback function for key binding 0x%08X\n",
-          composite_key);
-    } else {
-      PERRF("Failed to find Lua callback function for key binding, %s\n",
-          binding);
-      free(binding);
-    }
-    RWM_Die(EXIT_FAILURE);
-  }
-  if (LUA_OK!=lua_pcall(L, 0, 0, 0)) {
 
-    char *binding = RWM_Lua_BindingToString(L, composite_key);
-    if (NULL==binding) {
-      PERRF("Error running lua callback function for key binding 0x%08X\n", composite_key);
-    } else {
-      PERRF("Failed to find Lua callback function for key binding, %s\n",
-          binding);
-      free(binding);
-    }
-    RWM_Die(EXIT_FAILURE);
+int RWM_Keysym_Index(lua_State *L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  const char *ksym_name = luaL_checkstring(L, 2);
+  KeySym ksym_value = RWM_StringToKeySym(ksym_name);
+  if (NoSymbol == ksym_value) {
+    lua_pushnil(L);
+  } else {
+    lua_pushinteger(L, ksym_value);
+
+    lua_pushvalue(L, 2);
+    lua_pushinteger(L, (lua_Integer)ksym_value);
+    lua_settable(L, 1);
   }
+  return 1;
 }
 
+static void RWM_Lua_Keysym_CreateLUMT(lua_State *L) {
+  luaL_newmetatable(L, "RWM.Meta.KeysymLUT");
+  lua_pushliteral(L, "__index");
+  lua_pushcfunction(L, RWM_Keysym_Index);
+  lua_settable(L, -3);
+}
 
 lua_State *RWM_Lua_Init(void) {
   lua_State *L = luaL_newstate();
@@ -659,11 +1141,15 @@ lua_State *RWM_Lua_Init(void) {
   lua_newtable(L);
   lua_rawseti(L, LUA_REGISTRYINDEX, RWM_LREG_IDX_KEYCODE_NAMES);
 
+  RWM_Lua_Keysym_CreateLUMT(L);
+
   lua_newtable(L);  // RWM table
   lua_newtable(L);  // RWM.key subtable
 
   lua_newtable(L);  // RWM.key.keysym subtable
   RWM_Lua_MapToTable_UInt(L, keysym_map);
+  RWM_Lua_Keysym_CreateLUMT(L);
+  lua_setmetatable(L, -2);
   lua_setfield(L, -2, "keysym");
 
   lua_newtable(L);
@@ -723,9 +1209,89 @@ lua_State *RWM_Lua_Init(void) {
   
   RWM_Lua_Notif_RegisterAPI(L);
   RWM_Lua_Icon_RegisterAPI(L);
+  RWM_Lua_Window_RegisterAPI(L);
   RWM_Lua_SetupConfig(L);
+  lua_rawgeti(L, LUA_REGISTRYINDEX, RWM_LREG_IDX_WINDOW_LAYOUT_MANAGEMENT_CB);
+  if (lua_isnil(L, -1)) {
+    lua_pop(L, 1);
+    if (LUA_OK
+        != luaL_dostring(L, 
+          "_G.RWM.window.set_layout(require('presets')"
+          ".default_tiling_layout_cb)")) {
+      PERRF("Failed to manually set default tiling window layout.\n");
+      if (lua_isstring(L, -1)) {
+        fprintf(stderr, "\x1b[1;34m[Details from Lua]:\x1b[0m %s.\n",
+            lua_tostring(L, -1));
+      }
+    }
+  } else {
+    lua_pop(L, 1);
+  }
   return L;
 }
+
+void RWM_Lua_WindowsLayout_Apply(lua_State *L) {
+  lua_rawgeti(L, LUA_REGISTRYINDEX, RWM_LREG_IDX_WINDOW_LAYOUT_MANAGEMENT_CB);
+  if (LUA_TFUNCTION!=lua_type(L, -1)) {
+    PERRF("\x1b[1;35m[From Lua Layout Caller]:\x1b[0m Failed to apply layout.\n"
+        "Expected \x1b[3;35mcallback function\x1b[0m, got \x1b[1;31m%s\x1b[0m\n",
+        lua_typename(L, lua_type(L, -1)));
+    RWM_Die(EXIT_FAILURE);
+  }
+  int w = XDisplayWidth(dpy, 0), h = XDisplayHeight(dpy, 0);
+  if (0 >= w || 0 >= h) {
+    PERRF("Invalid screen dims returned by \x1b[1;36mlibX11\x1b[0m.\n"
+        "Expected both width and height dims to be "
+        "\x1b[3;34mnon-zero positive integers\x1b[0m, but got "
+        "\x1b[1;31m%dx%d\x1b[0m.\n", w, h);
+    RWM_Die(EXIT_FAILURE);
+  }
+  lua_pushinteger(L, w);
+  lua_pushinteger(L, h);
+  if (LUA_OK!=lua_pcall(L, 2, 0, 0)) {
+    PERRF("Error occurred while running layout management callback in Lua.\n");
+    if (LUA_TSTRING == lua_type(L, -1)) {
+      fprintf(stderr, 
+          "\x1b[1;34m[Details from Lua]:\x1b[0m %s.\n", 
+          lua_tostring(L, -1));
+    }
+    fprintf(stderr, "\x1b[3mPlease consult sample layout function at\n\t"
+        "\x1b[36m" PREFIX "/share/RWM/lua/presets.lua\x1b[0m.\n");
+    RWM_Die(EXIT_FAILURE);
+  }
+}
+
+
+void RWM_Lua_RunKeyCB(lua_State *L, unsigned composite_key) {
+  lua_rawgeti(L, LUA_REGISTRYINDEX, RWM_LREG_IDX_BINDINGS);
+  lua_rawgeti(L, -1, composite_key);
+  if (LUA_TFUNCTION!=lua_type(L, -1)) {
+    char *binding = RWM_Lua_BindingToString(L, composite_key);
+    if (NULL == binding) {
+      PERRF("Failed to find lua callback function for key binding 0x%08X\n",
+          composite_key);
+    } else {
+      PERRF("Failed to find Lua callback function for key binding, %s\n",
+          binding);
+      free(binding);
+    }
+    RWM_Die(EXIT_FAILURE);
+  }
+  if (LUA_OK!=lua_pcall(L, 0, 0, 0)) {
+
+    char *binding = RWM_Lua_BindingToString(L, composite_key);
+    if (NULL==binding) {
+      PERRF("Error running lua callback function for key binding 0x%08X\n", composite_key);
+    } else {
+      PERRF("Failed to find Lua callback function for key binding, %s\n",
+          binding);
+      free(binding);
+    }
+    RWM_Die(EXIT_FAILURE);
+  }
+}
+
+
 
 
 

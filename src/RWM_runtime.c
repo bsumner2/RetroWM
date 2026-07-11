@@ -31,23 +31,35 @@ static int RWM_XIO_FatalErrorHandler(_UNUSED Display *d);
 static void RWM_EvCB_MapRequest(XEvent *ev);
 static void RWM_EvCB_UnmapNotify(XEvent *ev);
 static void RWM_EvCB_KeyPress(XEvent *ev);
-static void RWM_Ev_Route(XEvent *ev, int type);
+static int RWM_Ev_Route(XEvent *ev, int type);
 
+static int ev_status;
 
 static lua_State *L = NULL;
 
-void RWM_Ev_Route(XEvent *ev, int type) {
+enum e_RWM_xevent_status {
+  RWM_XEV_FAILURE_STATE=-1,
+  RWM_XEV_NO_STATUS,
+  RWM_XEV_MAP_CHANGE,
+};
+
+int RWM_Ev_Route(XEvent *ev, int type) {
+  enum e_RWM_xevent_status status = RWM_XEV_NO_STATUS;
   switch (type) {
   case MapRequest:
+    status = RWM_XEV_MAP_CHANGE;
     RWM_EvCB_MapRequest(ev);
     break;
   case UnmapNotify:
+    status = RWM_XEV_MAP_CHANGE;
     RWM_EvCB_UnmapNotify(ev);
     break;
   case KeyPress:
     RWM_EvCB_KeyPress(ev);
     break;
   }
+  return (int)status;
+
 }
 
 
@@ -221,7 +233,16 @@ int RWM_Mainloop(void) {
     } */
     while (XPending(dpy)) {
       XNextEvent(dpy, &ev);
-      RWM_Ev_Route(&ev, ev.type);
+      if (!ev_status) {
+        ev_status = RWM_Ev_Route(&ev, ev.type);
+      }
+      if (0 > ev_status) {
+        RWM_Die(EXIT_FAILURE);
+      }
+    }
+    if (RWM_XEV_MAP_CHANGE == ev_status) {
+      RWM_Lua_WindowsLayout_Apply(L);
+      ev_status = RWM_XEV_NO_STATUS;
     }
   }
   return rwm_state;

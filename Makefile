@@ -21,6 +21,7 @@ LUA=./lua
 TARGET=$(BIN)/$(PROJ_NAME).elf
 
 OBJS=$(shell find ./src -type f -iname '*.c' | sed 's-\./src-\./bin-g' | sed 's/\.c/\.o/g')
+BUILD_SCRIPTS=$(shell find ./scripts -type f)
 
 LIBX11_CFLAGS=$(shell pkg-config --cflags xorg-server x11)
 LIBX11_LDFLAGS=$(shell pkg-config --libs xorg-server x11)
@@ -42,7 +43,6 @@ CFLAGS=-I$(INC) $(CFLAGS_BASE) -Werror
 CLANGDFLAGS=-I.$(INC) $(CFLAGS_BASE)
 LDFLAGS=$(LIB_LDFLAGS) $(DEBUG_BUILD_FLAG)
 
-.SILENT:
 test: clean .clangd build
 	~/.scripts/test_wm.sh $(TARGET)
 
@@ -57,8 +57,20 @@ install: build
 	chmod 644 $(PREFIX)/share/RWM/lua/meta/*.lua
 	chmod 644 $(PREFIX)/share/RWM/.luarc.json
 
+build: clean dirs .clangd scripts $(TARGET)
 
-build: clean dirs .clangd $(TARGET)
+
+scripts: $(BUILD_SCRIPTS)
+	@echo "Processing build-time automation scripts..."
+	@for script in $^; do \
+		chmod +x $$script; \
+		echo "Running script, " $$script; \
+		$$script; \
+	done
+		
+	
+
+.SILENT:
 
 $(TARGET): $(OBJS)
 	$(LD) $^ $(LDFLAGS) -o $@
@@ -82,3 +94,7 @@ clean_clangd:
 
 dirs: $(SRC) $(BIN) $(INC) $(LUA)
 	mkdir -p $^
+
+
+.PHONY: $(BUILD_SCRIPTS)
+

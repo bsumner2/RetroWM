@@ -32,6 +32,10 @@ void RWM_Lua_Close(lua_State *L);
  **/
 void RWM_Lua_RunKeyCB(lua_State *L, unsigned composite_key);
 
+/**
+ * @brief Run window layout manager. (e.g.: tiling layout, etc) */
+void RWM_Lua_WindowsLayout_Apply(lua_State *L);
+
 #ifdef __cplusplus
 }
 #endif  /* CXX Name mangler guard */
